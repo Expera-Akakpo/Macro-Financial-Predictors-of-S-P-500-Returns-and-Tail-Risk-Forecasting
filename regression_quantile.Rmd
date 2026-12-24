@@ -1,0 +1,462 @@
+---
+title: "Déterminants macro-financiers des rendements du S&P 500 et prévision du risque extrême"
+subtitle: "Régression quantile, dynamique conditionnelle et Value-at-Risk"
+author: "Codjo Ulrich Expéra AKAKPO \n\n esperaakakpo6@gmail.com"
+date: "16 novembre 2026"
+fontsize: 11pt
+geometry: margin=2.5cm
+lang: fr
+header-includes:
+  - \usepackage{float}
+  - \usepackage{booktabs}
+  - \floatplacement{figure}{H}
+output:
+  pdf_document:
+    toc: true
+    toc_depth: 1
+    number_sections: true
+    latex_engine: xelatex
+  html_document:
+    toc: true
+    number_sections: true
+    theme: readable
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = FALSE, message = FALSE, warning = FALSE, fig.align = "center",
+  fig.width = 9, fig.height = 4.6, dpi = 160, comment = NA, out.width = "88%"
+)
+options(scipen = 999, OutDec = ",")
+packages <- c("readr", "dplyr", "tidyr", "tibble", "purrr", "ggplot2",
+              "quantreg", "tseries", "lmtest", "sandwich", "DEoptim")
+manquants <- packages[!vapply(packages, requireNamespace, logical(1), quietly = TRUE)]
+if (length(manquants)) install.packages(manquants, repos = "https://cloud.r-project.org")
+invisible(lapply(packages, function(p) suppressPackageStartupMessages(library(p, character.only = TRUE))))
+fp <- function(p) ifelse(p < 0.001, "< 0,001", formatC(p, format = "f", digits = 3, decimal.mark = ","))
+nb <- function(x, d = 3) formatC(x, format = "f", digits = d, decimal.mark = ",")
+tableau <- function(x, caption, ...) {
+  if (knitr::is_latex_output())
+    knitr::kable(x, format = "latex", booktabs = TRUE, linesep = "", position = "H",
+                 row.names = FALSE, caption = caption, ...)
+  else knitr::kable(x, row.names = FALSE, caption = caption, ...)
+}
+
+# Test ARCH-LM d'Engle
+test_arch <- function(x, lags = 10) {
+  m <- embed((x - mean(x))^2, lags + 1)
+  st <- nrow(m) * summary(lm(m[, 1] ~ m[, -1]))$r.squared
+  c(st, pchisq(st, lags, lower.tail = FALSE))
+}
+noms <- c("(Intercept)" = "Constante", VIX_l1 = "$VIX_{t-1}$", dVIX_l1 = "$\\Delta VIX_{t-1}$",
+          dTaux_l1 = "$\\Delta Taux_{t-1}$", Dollar_l1 = "$R^{Dollar}_{t-1}$", R_l1 = "$R_{t-1}$")
+# Coefficients (p-values bootstrap) d'une régression quantile, un quantile par ligne
+tab_quantile <- function(formule, taus, data, caption) {
+  lignes <- lapply(taus, function(tau) {
+    z <- summary(rq(formule, tau = tau, data = data), se = "boot", R = 499)$coefficients
+    setNames(as.list(c(nb(tau, 2), paste0(nb(z[, 1]), " (", fp(z[, 4]), ")"))),
+             c("$\\tau$", noms[rownames(z)]))
+  })
+  tableau(bind_rows(lapply(lignes, as_tibble)), caption, escape = FALSE,
+          align = paste(c("l", rep("r", length(lignes[[1]]) - 1)), collapse = ""))
+}
+set.seed(2026)
+```
+
+\newpage
+
+# Résumé {.unnumbered}
+
+Cette étude examine comment trois indicateurs macro-financiers de la veille, le niveau du VIX, la variation du taux américain à dix ans et le rendement de l'indice dollar, sont associés à la distribution conditionnelle des rendements quotidiens du S&P 500. Elle évalue ensuite l'apport de la modélisation quantile à la prévision du risque de perte extrême. L'analyse porte sur 2 246 observations, de décembre 2016 à décembre 2025. Les moindres carrés ordinaires n'expliquent presque rien du rendement moyen (R² inférieur à 1 %) et n'attribuent au VIX aucun effet significatif. La régression quantile révèle pourtant une relation forte : le coefficient du VIX passe de -0,133 au quantile 5 % à 0,101 au quantile 95 %, alors qu'il est proche de zéro à la médiane. Un VIX élevé annonce donc des rendements plus dispersés, et non un rendement moyen plus faible. Le taux et le dollar n'ont pas d'association stable avec les rendements du lendemain. Sur 450 séances hors échantillon, les prévisions de Value-at-Risk à 95 % issues de la régression quantile statique, de sa version dynamique et du modèle CAViaR ne sont rejetées par aucun test et ont une précision comparable. Toutes trois font mieux qu'une VaR historique constante, mais l'ajout du rendement retardé n'apporte pas de gain. Ces relations sont prédictives et non causales.
+
+**Mots-clés :** régression quantile, S&P 500, VIX, Value-at-Risk, CAViaR, risque extrême, backtesting.
+
+# Abstract {.unnumbered}
+
+::: {lang="en"}
+**Macro-Financial Predictors of S&P 500 Returns and Tail Risk Forecasting: A Quantile Regression Approach**
+
+This study examines how three macro-financial indicators observed on the previous day, namely the level of the VIX, the change in the ten-year Treasury yield and the return on the dollar index, relate to the conditional distribution of daily S&P 500 returns. It then assesses whether quantile modelling helps to forecast extreme losses. The sample contains 2,246 observations from December 2016 to December 2025. Ordinary least squares explain almost none of the mean return (R² below 1%) and show no significant VIX effect. Quantile regression reveals a strong relationship: the VIX coefficient moves from -0.133 at the 5% quantile to 0.101 at the 95% quantile and is close to zero at the median. A high VIX therefore signals more dispersed returns rather than a lower mean return. The yield and the dollar show no stable association with next-day returns. Over 450 out-of-sample days, the 95% Value-at-Risk forecasts from static quantile regression, its dynamic version and the CAViaR model are not rejected by any test and are similarly accurate. All three outperform a constant historical VaR, but adding the lagged return brings no gain. These relationships are predictive, not causal.
+
+**Keywords:** quantile regression, S&P 500, VIX, Value-at-Risk, CAViaR, tail risk, backtesting.
+:::
+
+\newpage
+
+# Introduction
+
+Les marchés financiers sont exposés à des chocs macroéconomiques et financiers susceptibles d'affecter différemment les rendements selon l'état du marché. Une relation estimée uniquement au niveau de la moyenne conditionnelle peut masquer une sensibilité particulièrement forte dans la partie défavorable de la distribution. La régression quantile, introduite par Koenker et Bassett [1], permet d'étudier cette hétérogénéité en modélisant plusieurs quantiles conditionnels plutôt que la seule espérance conditionnelle. Cette étude porte sur les rendements quotidiens du S&P 500 et leur relation avec trois indicateurs macro-financiers retardés : le niveau du VIX, la variation du taux du Trésor américain à dix ans et le rendement de l'indice dollar. La démarche empirique suit une progression : caractérisation des séries, estimation d'un modèle moyen de référence, estimation quantile, tests d'hétérogénéité, puis extension dynamique et prévision de la Value-at-Risk (VaR). Comment les chocs macro-financiers retardés affectent-ils les différents quantiles conditionnels des rendements du S&P 500, et dans quelle mesure une modélisation quantile, notamment dynamique, améliore-t-elle la prévision du risque de perte extrême ?
+
+**Objectif général.** Étudier la sensibilité de la distribution conditionnelle des rendements du S&P 500 aux déterminants macro-financiers et évaluer la capacité des modèles quantiles à prévoir les pertes extrêmes.
+
+**Objectifs spécifiques.**
+
+1.  Décrire les propriétés statistiques des rendements et vérifier les principales caractéristiques des séries.
+2.  Comparer les relations estimées par MCO et celles obtenues sur plusieurs quantiles conditionnels.
+3.  Tester l'hétérogénéité des coefficients entre quantiles, en particulier entre la zone centrale et la queue gauche.
+4.  Construire des prévisions de VaR hors échantillon et examiner leur calibration.
+5.  Étudier une extension dynamique de la régression quantile et la comparer à une spécification CAViaR et à une VaR historique constante.
+
+# Cadre conceptuel et revue de littérature
+
+**Faits stylisés des rendements financiers**
+
+Mandelbrot [2] et Fama [3] ont documenté les écarts entre les distributions empiriques des variations de prix et la loi normale, notamment la présence de queues épaisses. Les rendements financiers peuvent présenter une asymétrie, une kurtosis élevée et une volatilité qui évolue dans le temps. Les modèles ARCH d'Engle [4] et GARCH de Bollerslev [5] décrivent une partie de cette dynamique par une variance conditionnelle. Ces modèles restent utiles, mais leur capacité à représenter les risques de queue dépend notamment de la spécification retenue pour les innovations. Une approche qui modélise directement un quantile conditionnel offre une autre voie pour étudier les pertes extrêmes.
+
+**Régression quantile**
+
+Pour une variable dépendante $Y_t$, un vecteur de variables explicatives $X_t$ et un niveau $\tau\in(0,1)$, le quantile conditionnel s'écrit :
+
+$$
+Q_{Y_t}(\tau\mid X_t)=X_t'\beta(\tau). \tag{1}
+$$
+
+L'estimateur minimise :
+
+$$
+\widehat{\beta}(\tau)=
+\arg\min_{\beta\in\mathbb{R}^{k}}
+\sum_{t=1}^{n}\rho_\tau(Y_t-X_t'\beta), \tag{2}
+$$
+
+où la fonction de perte asymétrique, dite fonction « check », est :
+
+$$
+\rho_\tau(u)=u\{\tau-\mathbb{1}(u<0)\}. \tag{3}
+$$
+
+Contrairement aux MCO, qui caractérisent la moyenne conditionnelle, la régression quantile permet d'étudier des associations différenciées selon la position dans la distribution. Koenker et Machado [6] proposent des outils d'ajustement et d'inférence adaptés à cette famille de modèles.
+
+**Modélisation quantile dynamique et risque**
+
+La régression quantile autorégressive introduit des retards de la variable dépendante dans le quantile conditionnel. Elle permet ainsi d'étudier si la persistance temporelle varie selon le quantile [7]. Pour la prévision du risque, Engle et Manganelli [8] proposent CAViaR (*Conditional Autoregressive Value at Risk*), qui spécifie directement l'évolution temporelle du quantile de risque et estime les paramètres par une fonction de perte quantile. Leur article propose également le test *Dynamic Quantile* (DQ), qui examine si les exceptions de VaR sont compatibles avec l'information passée.
+
+# Données
+
+L'étude porte sur les séances du 14 décembre 2016 au 31 décembre 2025, soit 2 246 observations complètes. La variable dépendante est le rendement logarithmique quotidien du S&P 500, noté $R_t$ et exprimé en pourcentage. Les variables explicatives sont mesurées à la séance précédente de la base :
+
+- $VIX_{t-1}$ : niveau de l'indice de volatilité implicite, en points ;
+- $\Delta Taux_{t-1}$ : variation du taux du Trésor américain à dix ans, en points de pourcentage ;
+- $R^{Dollar}_{t-1}$ : rendement logarithmique de l'indice dollar, en pourcentage.
+
+Les coefficients ne sont pas directement comparables, car les unités diffèrent. Le niveau du VIX est retenu dans la spécification principale, car il représente le stress anticipé par le marché. Sa variation, notée $\Delta VIX_{t-1}$, mesure l'évolution récente de ce stress et sert à l'analyse de robustesse. Le recours à des variables de la veille garantit que seule une information antérieure à $R_t$ est utilisée, mais ne prouve pas l'exogénéité des régresseurs. Les résultats sont donc interprétés comme des associations prédictives.
+
+```{r donnees}
+fichier <- "donnees_memoire_quantile.csv"
+if (!file.exists(fichier)) stop("Placez donnees_memoire_quantile.csv dans le dossier du Rmd.")
+brut <- readr::read_csv(fichier, show_col_types = FALSE) |>
+  mutate(Date = as.Date(Date)) |> arrange(Date)
+
+# Attention : dans le fichier, les colonnes « _lag1 » contiennent les valeurs du
+# jour même. Le vrai retard d'une séance est donc construit ici avec lag().
+donnees <- brut |>
+  transmute(Date, R = Rendement_SP500,
+            VIX_l1 = dplyr::lag(VIX),
+            dTaux_l1 = dplyr::lag(Diff_Taux_lag1),
+            Dollar_l1 = dplyr::lag(Rend_Dollar_lag1),
+            dVIX_l1 = dplyr::lag(Diff_VIX_lag1),
+            R_l1 = dplyr::lag(R)) |>
+  drop_na()
+
+desc <- purrr::map_dfr(c("R", "VIX_l1", "dTaux_l1", "Dollar_l1", "dVIX_l1"), function(v) {
+  x <- donnees[[v]]
+  tibble(Variable = if (v == "R") "$R_t$" else noms[[v]], Moyenne = nb(mean(x)),
+         `Écart-type` = nb(sd(x)), Minimum = nb(min(x), 2), Médiane = nb(median(x)),
+         Maximum = nb(max(x), 2))
+})
+tableau(desc, "Statistiques descriptives des variables", escape = FALSE, align = "lrrrrr")
+```
+
+# Spécifications économétriques
+
+Le modèle de référence par moindres carrés ordinaires est :
+
+$$
+R_t=\beta_0+\beta_1VIX_{t-1}
++\beta_2\Delta Taux_{t-1}
++\beta_3R^{Dollar}_{t-1}+\varepsilon_t. \tag{4}
+$$
+
+La spécification quantile est :
+
+$$
+Q_{R_t}(\tau\mid\mathcal{F}_{t-1})=
+\beta_0(\tau)+\beta_1(\tau)VIX_{t-1}
++\beta_2(\tau)\Delta Taux_{t-1}
++\beta_3(\tau)R^{Dollar}_{t-1}. \tag{5}
+$$
+
+Les niveaux étudiés sont $\tau\in\{0{,}01;0{,}05;0{,}10;0{,}25;0{,}50;0{,}75;0{,}90;0{,}95;0{,}99\}$. Les quantiles faibles décrivent la partie défavorable de la distribution des rendements.
+
+# Analyse exploratoire
+
+```{r graphiques, fig.cap=c("Rendements quotidiens du S\\&P 500", "Distribution des rendements et densité normale de référence (tirets)", "Diagramme quantile-quantile normal des rendements")}
+ggplot(donnees, aes(Date, R)) + geom_line(linewidth = .3) +
+  labs(x = "Date", y = "Rendement (%)") + theme_minimal()
+ggplot(donnees, aes(R)) + geom_histogram(aes(y = after_stat(density)), bins = 60) +
+  stat_function(fun = dnorm, args = list(mean = mean(donnees$R), sd = sd(donnees$R)),
+                linetype = 2, linewidth = .7) +
+  labs(x = "Rendement (%)", y = "Densité") + theme_minimal()
+ggplot(donnees, aes(sample = R)) + stat_qq(size = .7) + stat_qq_line() +
+  labs(x = "Quantiles théoriques", y = "Quantiles empiriques") + theme_minimal()
+```
+
+```{r tests}
+formule <- R ~ VIX_l1 + dTaux_l1 + Dollar_l1
+modele_mco <- lm(formule, data = donnees)
+z <- donnees$R - mean(donnees$R); s <- sqrt(mean(z^2))
+jb <- jarque.bera.test(donnees$R); adf <- adf.test(donnees$R); pp <- pp.test(donnees$R)
+ar <- test_arch(residuals(modele_mco))
+tableau(tibble(
+  Indicateur = c("Asymétrie", "Kurtosis (loi normale : 3)", "Jarque-Bera (normalité)",
+                 "Dickey-Fuller augmenté (racine unitaire)", "Phillips-Perron (racine unitaire)",
+                 "ARCH-LM sur résidus MCO (10 retards)"),
+  Valeur = nb(c(mean(z^3) / s^3, mean(z^4) / s^4, jb$statistic, adf$statistic, pp$statistic, ar[1]), 2),
+  `p-value` = c("–", "–", fp(jb$p.value), "$\\leq$ 0,01", "$\\leq$ 0,01", fp(ar[2]))
+), "Forme de la distribution et tests préliminaires", escape = FALSE, align = "lrr")
+```
+
+Les rendements présentent une asymétrie négative (-0,69) et une kurtosis de 19,30, très supérieure à celle de la loi normale. La normalité est rejetée par le test de Jarque-Bera. Les tests ADF et Phillips-Perron rejettent la racine unitaire au seuil de 1 %, ce qui permet de modéliser les rendements en niveau. Le test ARCH-LM met en évidence une forte hétéroscédasticité conditionnelle. Ces constats motivent l'étude de la distribution conditionnelle plutôt que de la seule moyenne.
+
+# Modèle moyen et régression quantile
+
+## Modèle MCO de référence
+
+Les erreurs-types HAC de Newey-West rendent l'inférence robuste à certaines formes d'hétéroscédasticité et d'autocorrélation.
+
+```{r mco}
+hac <- coeftest(modele_mco, vcov. = NeweyWest(modele_mco, lag = 5, prewhite = FALSE, adjust = TRUE))
+tableau(tibble(Variable = noms[rownames(hac)], Coefficient = nb(hac[, 1]),
+               `Erreur-type HAC` = nb(hac[, 2]), `p-value` = fp(hac[, 4])),
+        "Estimation MCO du rendement moyen", escape = FALSE, align = "lrrr")
+bp <- bptest(modele_mco); bg <- bgtest(modele_mco, order = 5)
+```
+
+Aucune variable n'est significative au seuil de 5 %, et le R² n'est que de 0,7 %. Les indicateurs de la veille ne permettent donc pratiquement pas de prévoir le rendement moyen du S&P 500, ce qui est attendu sur un marché très liquide. Les résidus restent hétéroscédastiques (Breusch-Pagan : `r nb(bp$statistic, 1)` ; p `r fp(bp$p.value)`) et autocorrélés (Breusch-Godfrey, 5 retards : `r nb(bg$statistic, 1)` ; p `r fp(bg$p.value)`). L'absence d'effet sur la moyenne ne signifie toutefois pas une absence d'effet sur le reste de la distribution.
+
+## Estimation sur plusieurs quantiles
+
+```{r quantiles}
+taus <- c(.01, .05, .10, .25, .50, .75, .90, .95, .99)
+tab_quantile(formule, taus, donnees, "Régressions quantiles : coefficients et p-values bootstrap entre parenthèses")
+```
+
+```{r coefficients, fig.height=3.8, fig.cap="Coefficients estimés selon le quantile"}
+cf <- coef(rq(formule, tau = taus, data = donnees))[-1, ]
+etiq <- c(VIX_l1 = "VIX (t-1)", dTaux_l1 = "Variation du taux (t-1)", Dollar_l1 = "Rendement du dollar (t-1)")
+as_tibble(t(cf)) |> mutate(Tau = taus) |> pivot_longer(-Tau) |>
+  mutate(name = factor(etiq[name], levels = etiq)) |>
+  ggplot(aes(Tau, value)) + geom_hline(yintercept = 0, linetype = 2, colour = "grey50") +
+  geom_line() + geom_point() + facet_wrap(~name, scales = "free_y") +
+  scale_x_continuous(breaks = c(.05, .25, .5, .75, .95)) +
+  labs(x = "Quantile", y = "Coefficient") + theme_minimal()
+```
+
+Le VIX est la seule variable dont l'effet est net et régulier. Son coefficient est de -0,133 au quantile 5 %, proche de zéro et non significatif à la médiane (0,008), puis de 0,101 au quantile 95 %. Une hausse d'un point du VIX de la veille est ainsi associée à un quantile 5 % plus bas d'environ 0,13 point de pourcentage et à un quantile 95 % plus haut d'environ 0,10 point. Un VIX élevé annonce donc un élargissement de la distribution des deux côtés, avec une ampleur un peu plus forte du côté des pertes. Cette information est invisible dans le modèle moyen.
+
+La variation du taux à dix ans n'a pas de profil stable : son coefficient est positif dans la queue gauche, négatif ailleurs, et significatif seulement aux quantiles 90 % et 95 %. Le rendement du dollar n'est significatif à aucun quantile. Une fois observées la veille, ces deux variables n'apportent donc pas d'information solide sur les rendements du lendemain.
+
+## Robustesse : variation du VIX
+
+```{r robustesse}
+tab_quantile(R ~ dVIX_l1 + dTaux_l1 + Dollar_l1, c(.05, .50, .95), donnees,
+             "Robustesse : variation du VIX à la place de son niveau")
+```
+
+Lorsque le niveau du VIX est remplacé par sa variation de la veille, la relation devient faible : les coefficients sont compris entre 0,03 et 0,10 et ne changent pas de signe selon le quantile. C'est donc le niveau de stress anticipé, et non son évolution récente, qui renseigne sur la dispersion des rendements à venir.
+
+# Test d'hétérogénéité et couverture
+
+## Différence entre les quantiles 5 % et 50 %
+
+Une différence de significativité entre deux quantiles ne prouve pas que les coefficients diffèrent : il faut tester directement leur écart. L'inférence repose sur un bootstrap par blocs mobiles de dix séances (499 réplications), qui conserve une partie de la dépendance temporelle. Gregory, Lahiri et Nordman [9] étudient plus généralement ces méthodes pour la régression quantile en séries temporelles.
+
+```{r bootstrap}
+ecart <- function(x) coef(rq(formule, .05, x)) - coef(rq(formule, .50, x))
+blocs <- function(n, l) unlist(lapply(sample(n - l + 1, ceiling(n / l), TRUE), function(s) s:(s + l - 1)))[1:n]
+ic <- function(l) {
+  B <- replicate(499, ecart(donnees[blocs(nrow(donnees), l), ]))
+  q <- apply(B, 1, quantile, c(.025, .975))
+  paste0("[", nb(q[1, ]), " ; ", nb(q[2, ]), "]")
+}
+set.seed(2026)
+obs <- ecart(donnees); i5 <- ic(5); i10 <- ic(10); i20 <- ic(20)
+tableau(tibble(Variable = noms[names(obs)], Écart = nb(obs), `Blocs de 10` = i10,
+               `Blocs de 5` = i5, `Blocs de 20` = i20)[-1, ],
+        "Écart entre les coefficients des quantiles 0,05 et 0,50, avec intervalles de confiance",
+        escape = FALSE, align = "lrrrr")
+```
+
+L'écart est nettement différent de zéro pour le VIX, quelle que soit la longueur des blocs. Pour le taux, l'intervalle exclut aussi zéro, mais il est très large, et le coefficient n'est significatif à aucun des deux quantiles pris séparément : ce résultat reste fragile. Aucun écart n'est établi pour le dollar. Ce test compare deux quantiles et ne constitue pas un test conjoint sur l'ensemble de la distribution.
+
+## Couverture sur l'échantillon d'estimation
+
+```{r couverture}
+cv <- vapply(taus, function(t) mean(donnees$R <= predict(rq(formule, t, donnees))), 0)
+tableau(tibble(`Quantile théorique` = nb(taus, 2), `Fréquence observée` = nb(cv, 4)),
+        "Couverture empirique des quantiles ajustés", align = "rr")
+```
+
+Les fréquences observées sont proches des niveaux théoriques. Cette proximité est attendue, puisque les quantiles sont estimés et évalués sur les mêmes observations. La capacité prédictive doit être évaluée sur un échantillon distinct.
+
+# Régression quantile dynamique et prévision du risque
+
+## Spécification dynamique
+
+Pour tenir compte de la dépendance temporelle des rendements, le rendement de la veille est introduit dans l'équation quantile, dans la continuité des modèles de Koenker et Xiao [7] :
+
+$$
+Q_{R_t}(\tau\mid\mathcal{F}_{t-1}) =
+\gamma_0(\tau)+\gamma_1(\tau)R_{t-1}
++\gamma_2(\tau)VIX_{t-1}
++\gamma_3(\tau)\Delta Taux_{t-1}
++\gamma_4(\tau)R^{Dollar}_{t-1}. \tag{6}
+$$
+
+Les 80 % premières observations (1 796 séances, jusqu'au 11 mars 2024) servent à l'estimation, et les 450 suivantes (du 12 mars 2024 au 31 décembre 2025) au test. Aucune observation future n'est utilisée pour estimer les paramètres.
+
+```{r dynamique}
+n_train <- floor(.80 * nrow(donnees))
+train <- donnees[1:n_train, ]; test <- donnees[-(1:n_train), ]
+formule_dyn <- R ~ R_l1 + VIX_l1 + dTaux_l1 + Dollar_l1
+tab_quantile(formule_dyn, c(.05, .50, .95), train,
+             "Régression quantile dynamique (échantillon d'estimation)")
+```
+
+Le rendement de la veille n'a pas d'effet au quantile 5 %, qui est celui de la VaR. Il a en revanche un coefficient négatif au quantile 95 %. L'effet du VIX reste proche de celui du modèle statique.
+
+## Prévisions de VaR
+
+La VaR à 95 % est l'opposé du quantile à 5 % du rendement :
+
+$$
+VaR_{t}^{0{,}95}=-\widehat{Q}_{R_t}(0{,}05\mid\mathcal{F}_{t-1}). \tag{7}
+$$
+
+Le modèle CAViaR spécifie directement l'évolution du quantile de perte. En notant $L_t=-R_t$ la perte et $q_t$ son quantile conditionnel de niveau 95 %, la forme asymétrique retenue est :
+
+$$
+q_t=\beta_0+\beta_1q_{t-1}
++\beta_2(L_{t-1})^+
++\beta_3(-L_{t-1})^+, \tag{8}
+$$
+
+où $x^+=\max(x,0)$. Le paramètre $\beta_1$ mesure la persistance du quantile, tandis que $\beta_2$ et $\beta_3$ distinguent l'effet des pertes et celui des gains de la veille. Les paramètres sont estimés par minimisation de la perte quantile, à l'aide d'une recherche globale par évolution différentielle. Une VaR historique constante, égale au quantile empirique des pertes sur l'échantillon d'estimation, sert de point de comparaison.
+
+```{r caviar}
+pertes <- -donnees$R; L_train <- pertes[1:n_train]; q0 <- unname(quantile(L_train, .95))
+chemin <- function(p, l) {
+  q <- numeric(length(l)); q[1] <- q0
+  for (i in 2:length(l)) q[i] <- p[1] + p[2] * q[i - 1] + p[3] * max(l[i - 1], 0) + p[4] * max(-l[i - 1], 0)
+  q
+}
+perte_q <- function(l, q, a = .95) (l - q) * (a - (l < q))
+set.seed(2026)
+par_caviar <- DEoptim(function(p) mean(perte_q(L_train, chemin(p, L_train))),
+                      lower = c(0, 0, 0, 0), upper = c(5, .999, 5, 5),
+                      control = DEoptim.control(NP = 80, itermax = 500, trace = FALSE))$optim$bestmem
+tableau(tibble(Paramètre = c("Constante $\\beta_0$", "Persistance $\\beta_1$",
+                             "Réponse aux pertes $\\beta_2$", "Réponse aux gains $\\beta_3$"),
+               Estimation = nb(par_caviar)), "Paramètres du modèle CAViaR asymétrique",
+        escape = FALSE, align = "lr")
+```
+
+Le quantile de perte est persistant (0,816) et réagit beaucoup plus fortement aux pertes (0,595) qu'aux gains (0,066) de la veille.
+
+## Validation hors échantillon
+
+Une exception est observée lorsque la perte dépasse la VaR prévue ; leur fréquence théorique est de 5 %. Le test de Kupiec [10] porte sur cette fréquence, celui de Christoffersen [11] sur l'indépendance des exceptions et la couverture conditionnelle, et le test DQ [8] sur leur prévisibilité à partir de l'information passée. Le score quantile complète ces tests : plus il est faible, plus la prévision est précise.
+
+```{r backtest}
+L_test <- -test$R
+var_test <- list(
+  "RQ statique" = -predict(rq(formule, .05, train), test),
+  "RQ dynamique" = -predict(rq(formule_dyn, .05, train), test),
+  "CAViaR" = chemin(par_caviar, pertes)[-(1:n_train)],
+  "VaR historique" = rep(q0, length(L_test)))
+valider <- function(l, v, p = .05) {
+  h <- as.integer(l > v); n <- length(h); x <- sum(h)
+  ll <- function(k, m, p) (if (k > 0) k * log(p) else 0) + (if (m > k) (m - k) * log(1 - p) else 0)
+  uc <- -2 * (ll(x, n, p) - ll(x, n, x / n))
+  a <- h[-n]; b <- h[-1]; n01 <- sum(!a & b); n11 <- sum(a & b); n0 <- sum(!a); n1 <- sum(a)
+  ind <- -2 * (ll(n01 + n11, n - 1, (n01 + n11) / (n - 1)) - ll(n01, n0, n01 / n0) - ll(n11, n1, n11 / n1))
+  H <- h - p; X <- cbind(c(0, head(H, -1)), v, c(0, head(l, -1)))
+  X <- if (sd(v) > 0) cbind(1, X) else X   # VaR constante : pas de constante supplémentaire
+  dq <- drop(crossprod(H, X) %*% solve(crossprod(X), crossprod(X, H))) / (p * (1 - p))
+  c(x, 100 * x / n, pchisq(uc, 1, lower.tail = FALSE), pchisq(ind, 1, lower.tail = FALSE),
+    pchisq(uc + ind, 2, lower.tail = FALSE), pchisq(dq, ncol(X), lower.tail = FALSE), mean(perte_q(l, v)))
+}
+r <- sapply(var_test, valider, l = L_test)
+tableau(tibble(Modèle = colnames(r), Exceptions = r[1, ], `Taux (%)` = nb(r[2, ], 2), Kupiec = fp(r[3, ]),
+               Indépendance = fp(r[4, ]), `Couv. cond.` = fp(r[5, ]), DQ = fp(r[6, ]), Score = nb(r[7, ], 4)),
+        "Validation des prévisions de VaR sur 450 séances (p-values des tests et score quantile)",
+        align = "lrrrrrrr")
+dm <- function(a, b) {
+  e <- perte_q(L_test, var_test[[a]]) - perte_q(L_test, var_test[[b]]); m <- lm(e ~ 1)
+  coeftest(m, vcov. = NeweyWest(m, lag = 5, prewhite = FALSE))[4]
+}
+```
+
+```{r graphique-var, fig.cap="Pertes réalisées et prévisions de VaR à 95 \\% sur l'échantillon de test"}
+tibble(Date = test$Date, Perte = L_test, `RQ statique` = var_test[[1]], CAViaR = var_test[[3]],
+       `VaR historique` = var_test[[4]]) |>
+  pivot_longer(-c(Date, Perte)) |>
+  ggplot(aes(Date)) + geom_line(aes(y = Perte), colour = "grey65", linewidth = .3) +
+  geom_line(aes(y = value, colour = name, linetype = name), linewidth = .6) +
+  scale_colour_manual(values = c("#D55E00", "#0072B2", "black")) +
+  labs(x = "Date", y = "Perte / VaR (%)", colour = NULL, linetype = NULL) +
+  theme_minimal() + theme(legend.position = "bottom")
+```
+
+Les trois modèles conditionnels produisent entre 24 et 28 exceptions, pour 22,5 attendues, et aucun n'est rejeté par les tests. Leurs scores sont presque identiques (0,1156 à 0,1171), et l'écart entre la régression quantile statique et CAViaR n'est pas significatif (test de Diebold-Mariano [12], p = `r fp(dm("RQ statique", "CAViaR"))`). La version dynamique ne fait pas mieux que la version statique. La VaR historique constante est au contraire trop prudente en fréquence (14 exceptions) : elle est rejetée par le test de Kupiec, et son score est significativement moins bon que celui de la régression quantile statique (p = `r fp(dm("VaR historique", "RQ statique"))`).
+
+# Discussion
+
+**Un effet sur la dispersion plutôt que sur la moyenne.** Le résultat principal concerne le VIX. Son niveau de la veille ne prédit pas le rendement moyen, mais il renseigne nettement sur l'étendue des rendements possibles, vers le bas comme vers le haut. Ce profil est cohérent avec la nature de l'indice, qui mesure une volatilité anticipée et non une direction du marché. Il illustre l'intérêt de la régression quantile, puisque les MCO concluent à une absence d'effet.
+
+**Le rôle limité du taux et du dollar.** La variation du taux et le rendement du dollar n'ont pas d'association stable avec les rendements du lendemain. Ces variables peuvent évoluer avec le marché au cours d'une même séance, mais ce lien simultané ne peut pas servir à la prévision.
+
+**L'apport pour la prévision du risque.** Une VaR qui s'adapte aux conditions de marché est mieux calibrée et plus précise qu'une VaR constante. Le choix entre la régression quantile fondée sur le VIX et CAViaR, qui n'utilise que les pertes passées, est en revanche indifférent sur cet échantillon : les deux approches captent une information comparable sur le niveau de risque.
+
+# Limites et perspectives
+
+Plusieurs limites doivent être prises en considération.
+
+- **Données :** certaines séances manquent dans la base, de sorte que l'observation précédente n'est pas toujours la veille de bourse. Les cours de clôture des différentes séries ne sont pas non plus relevés exactement à la même heure.
+- **Causalité :** les relations sont prédictives. L'utilisation de variables de la veille ne garantit pas leur exogénéité.
+- **Stabilité :** la période contient plusieurs régimes, dont la crise de mars 2020. Des tests de rupture et des estimations par sous-périodes compléteraient l'analyse.
+- **Quantiles extrêmes :** les quantiles 1 % et 99 % reposent sur peu d'observations.
+- **Inférence :** les p-values des régressions quantiles proviennent d'un bootstrap qui ne tient pas compte de la dépendance temporelle ; seul le test d'écart entre quantiles utilise des blocs.
+- **Prévision :** les paramètres sont estimés une seule fois, et le test porte sur 450 séances. La VaR ne mesure pas non plus la gravité des pertes au-delà du seuil.
+
+Les prolongements naturels sont la réestimation récursive des paramètres, la comparaison de plusieurs spécifications CAViaR, l'ajout du VIX dans CAViaR, l'extension à l'Expected Shortfall et l'application à d'autres indices.
+
+# Conclusion
+
+Cette étude montre que l'information macro-financière de la veille renseigne peu sur le rendement moyen du S&P 500, mais nettement sur le risque. Parmi les trois indicateurs étudiés, seul le niveau du VIX présente une relation forte et régulière avec la distribution conditionnelle : un VIX élevé abaisse les quantiles défavorables et relève les quantiles favorables, sans déplacer la médiane. La variation du taux à dix ans et le rendement du dollar n'ont pas d'effet stable. Pour la prévision du risque extrême, la régression quantile et CAViaR fournissent des VaR correctement calibrées et plus précises qu'une VaR historique constante, sans que l'une des approches conditionnelles domine les autres. L'introduction du rendement retardé n'améliore pas la prévision. La contribution de la régression quantile réside ainsi dans la mise en évidence d'un effet de dispersion que le modèle moyen ne détecte pas.
+
+# Références bibliographiques
+
+[1] Koenker, R. et Bassett, G. (1978). “Regression Quantiles.” *Econometrica*, 46(1), 33–50. <https://doi.org/10.2307/1913643>.
+
+[2] Mandelbrot, B. (1963). “The Variation of Certain Speculative Prices.” *The Journal of Business*, 36(4), 394–419. <https://doi.org/10.1086/294632>.
+
+[3] Fama, E. F. (1965). “The Behavior of Stock-Market Prices.” *The Journal of Business*, 38(1), 34–105. <https://doi.org/10.1086/294743>.
+
+[4] Engle, R. F. (1982). “Autoregressive Conditional Heteroscedasticity with Estimates of the Variance of United Kingdom Inflation.” *Econometrica*, 50(4), 987–1007. <https://doi.org/10.2307/1912773>.
+
+[5] Bollerslev, T. (1986). “Generalized Autoregressive Conditional Heteroskedasticity.” *Journal of Econometrics*, 31(3), 307–327. [https://doi.org/10.1016/0304-4076(86)90063-1](https://doi.org/10.1016/0304-4076(86)90063-1){.uri}.
+
+[6] Koenker, R. et Machado, J. A. F. (1999). “Goodness of Fit and Related Inference Processes for Quantile Regression.” *Journal of the American Statistical Association*, 94(448), 1296–1310. <https://doi.org/10.1080/01621459.1999.10473882>.
+
+[7] Koenker, R. et Xiao, Z. (2006). “Quantile Autoregression.” *Journal of the American Statistical Association*, 101(475), 980–990. <https://doi.org/10.1198/016214506000000672>.
+
+[8] Engle, R. F. et Manganelli, S. (2004). “CAViaR: Conditional Autoregressive Value at Risk by Regression Quantiles.” *Journal of Business & Economic Statistics*, 22(4), 367–381. <https://doi.org/10.1198/073500104000000370>.
+
+[9] Gregory, K. B., Lahiri, S. N. et Nordman, D. J. (2018). “A Smooth Block Bootstrap for Quantile Regression with Time Series.” *The Annals of Statistics*, 46(3), 1138–1166. <https://doi.org/10.1214/17-AOS1580>.
+
+[10] Kupiec, P. H. (1995). “Techniques for Verifying the Accuracy of Risk Measurement Models.” *The Journal of Derivatives*, 3(2), 73–84. <https://doi.org/10.3905/jod.1995.407942>.
+
+[11] Christoffersen, P. F. (1998). “Evaluating Interval Forecasts.” *International Economic Review*, 39(4), 841–862. <https://doi.org/10.2307/2527341>.
+
+[12] Diebold, F. X. et Mariano, R. S. (1995). “Comparing Predictive Accuracy.” *Journal of Business & Economic Statistics*, 13(3), 253–263. <https://doi.org/10.1080/07350015.1995.10524599>.
